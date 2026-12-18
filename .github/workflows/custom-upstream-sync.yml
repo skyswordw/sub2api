@@ -1,0 +1,175 @@
+name: Custom Upstream Sync & Build
+
+on:
+  schedule:
+    # Check upstream Wei-Shaw/sub2api latest release every 6 hours
+    - cron: '0 */6 * * *'
+  workflow_dispatch:
+    inputs:
+      upstream_tag:
+        description: 'Upstream release tag (leave empty for latest release, e.g. v0.2.30)'
+        required: false
+        default: ''
+      force:
+        description: 'Force rebuild even if custom release already exists'
+        required: false
+        type: boolean
+        default: false
+
+concurrency:
+  group: custom-upstream-sync
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+  packages: write
+  issues: write
+
+jobs:
+  sync-and-build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout fork (patches & workflow)
+        uses: actions/checkout@v4
+
+      - name: Resolve upstream release tag
+        id: meta
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          INPUT_TAG: ${{ inputs.upstream_tag }}
+          FORCE_REBUILD: ${{ inputs.force }}
+        run: |
+          set -euo pipefail
+          OWNER_LOWER=$(echo "${GITHUB_REPOSITORY_OWNER}" | tr '[:upper:]' '[:lower:]')
+          echo "owner=${OWNER_LOWER}" >> "$GITHUB_OUTPUT"
+
+          if [ -n "${INPUT_TAG}" ]; then
+            TAG="${INPUT_TAG}"
+          else
+            TAG=$(gh api repos/Wei-Shaw/sub2api/releases/latest --jq '.tag_name')
+          fi
+          VERSION="${TAG#v}"
+          CUSTOM_TAG="${TAG}-custom"
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "custom_tag=${CUSTOM_TAG}" >> "$GITHUB_OUTPUT"
+
+          if [ "${FORCE_REBUILD}" != "true" ] && gh release view "${CUSTOM_TAG}" >/dev/null 2>&1; then
+            echo "Release ${CUSTOM_TAG} already exists; skipping build."
+            echo "should_build=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "Will build custom image for ${TAG} -> ${CUSTOM_TAG}."
+            echo "should_build=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Clone upstream tag
+        if: steps.meta.outputs.should_build == 'true'
+        id: clone
+        run: |
+          set -euo pipefail
+          git clone --depth=1 --branch "${{ steps.meta.outputs.tag }}" https://github.com/Wei-Shaw/sub2api.git upstream-src
+          COMMIT=$(git -C upstream-src rev-parse HEAD)
+          echo "commit=${COMMIT}" >> "$GITHUB_OUTPUT"
+
+      - name: Apply custom patches
+        if: steps.meta.outputs.should_build == 'true'
+        run: |
+          set -euo pipefail
+          for p in patches/*.patch; do
+            echo "Applying ${p}..."
+            git -C upstream-src apply --check "$(pwd)/${p}"
+            git -C upstream-src apply "$(pwd)/${p}"
+          done
+          git -C upstream-src diff --stat
+
+      - name: Setup Go for patch verification
+        if: steps.meta.outputs.should_build == 'true'
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: upstream-src/backend/go.mod
+          cache-dependency-path: upstream-src/backend/go.sum
+
+      - name: Run patch unit tests
+        if: steps.meta.outputs.should_build == 'true'
+        working-directory: upstream-src/backend
+        run: |
+          go test -v -run TestMaxAccountSwitchesZeroExplicit ./internal/handler/...
+
+      - name: Set up Docker Buildx
+        if: steps.meta.outputs.should_build == 'true'
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to GHCR
+        if: steps.meta.outputs.should_build == 'true'
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build and push custom Docker image
+        if: steps.meta.outputs.should_build == 'true'
+        uses: docker/build-push-action@v6
+        with:
+          context: upstream-src
+          file: upstream-src/Dockerfile
+          platforms: linux/amd64
+          push: true
+          tags: |
+            ghcr.io/${{ steps.meta.outputs.owner }}/sub2api:${{ steps.meta.outputs.version }}-custom
+            ghcr.io/${{ steps.meta.outputs.owner }}/sub2api:latest-custom
+          build-args: |
+            VERSION=${{ steps.meta.outputs.version }}-custom
+            COMMIT=${{ steps.clone.outputs.commit }}
+            GOPROXY=https://proxy.golang.org,direct
+            GOSUMDB=sum.golang.org
+          labels: |
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+            org.opencontainers.image.version=${{ steps.meta.outputs.version }}-custom
+            org.opencontainers.image.revision=${{ steps.clone.outputs.commit }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Create or update custom GitHub Release
+        if: steps.meta.outputs.should_build == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          CUSTOM_TAG="${{ steps.meta.outputs.custom_tag }}"
+          VERSION="${{ steps.meta.outputs.version }}"
+          OWNER="${{ steps.meta.outputs.owner }}"
+          NOTES=$(cat <<EOF
+          Automated custom build based on upstream \`Wei-Shaw/sub2api\` \`${{ steps.meta.outputs.tag }}\` (\`${{ steps.clone.outputs.commit }}\`).
+
+          ### Applied Patches
+          - \`patches/0001-allow-max-account-switches-zero.patch\` (allow \`GATEWAY_MAX_ACCOUNT_SWITCHES=0\` to disable cross-account failover)
+
+          ### Docker Image
+          \`\`\`bash
+          docker pull ghcr.io/${OWNER}/sub2api:${VERSION}-custom
+          docker pull ghcr.io/${OWNER}/sub2api:latest-custom
+          \`\`\`
+          EOF
+          )
+          if gh release view "${CUSTOM_TAG}" >/dev/null 2>&1; then
+            gh release edit "${CUSTOM_TAG}" --notes "${NOTES}"
+          else
+            gh release create "${CUSTOM_TAG}" --title "${CUSTOM_TAG}" --notes "${NOTES}"
+          fi
+
+      - name: Open issue on patch or build failure
+        if: failure()
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          TAG="${{ steps.meta.outputs.tag || 'latest' }}"
+          TITLE="[Auto-Sync] Custom build failed for ${TAG}"
+          RUN_URL="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
+          EXISTING=$(gh issue list --state open --search "in:title \"${TITLE}\"" --json number --jq '.[0].number // empty')
+          if [ -n "${EXISTING}" ]; then
+            gh issue comment "${EXISTING}" --body "Retry failed again for \`${TAG}\`. See run: ${RUN_URL}"
+          else
+            gh issue create --title "${TITLE}" --body "Automated upstream sync/patch build failed for \`Wei-Shaw/sub2api\` \`${TAG}\`.\n\nPlease check the workflow logs (likely a patch conflict or upstream build change):\n${RUN_URL}"
+          fi

@@ -1,0 +1,89 @@
+diff --git a/backend/internal/config/config.go b/backend/internal/config/config.go
+index ea618a5..2dceb02 100644
+--- a/backend/internal/config/config.go
++++ b/backend/internal/config/config.go
+@@ -1205,8 +1205,9 @@ type GatewayConfig struct {
+ 	// 是否允许对部分 400 错误触发 failover（默认关闭以避免改变语义）
+ 	FailoverOn400 bool `mapstructure:"failover_on_400"`
+ 
+-	// 账户切换最大次数（遇到上游错误时切换到其他账户的次数上限）
+-	MaxAccountSwitches int `mapstructure:"max_account_switches"`
++	// 账户切换最大次数（遇到上游错误时切换到其他账户的次数上限；显式设为 0 可禁止跨账号切换）
++	MaxAccountSwitches         int  `mapstructure:"max_account_switches"`
++	MaxAccountSwitchesExplicit bool `mapstructure:"-"`
+ 	// Gemini 账户切换最大次数（Gemini 平台单独配置，因 API 限制更严格）
+ 	MaxAccountSwitchesGemini int `mapstructure:"max_account_switches_gemini"`
+ 	// Gemini 同账号重试次数（429/5xx 等可重试错误在换号前对同一账号的重发次数，不含首次请求）
+@@ -1995,6 +1996,7 @@ func load(allowMissingJWTSecret bool) (*Config, error) {
+ 		cfg.Security.ForwardedClientIPHeaders = normalizeStringSlice(strings.Split(forwardedClientIPHeadersEnv, ","))
+ 	}
+ 	cfg.Server.TrustedProxiesConfigured = trustedProxiesConfigured
++	cfg.Gateway.MaxAccountSwitchesExplicit = viper.InConfig("gateway.max_account_switches") || strings.TrimSpace(os.Getenv("GATEWAY_MAX_ACCOUNT_SWITCHES")) != ""
+ 	// Mirror viper's own precedence: an empty environment variable is ignored by
+ 	// viper, so it must not pin the static default either (e.g. Compose ${VAR:-}).
+ 	if !viper.InConfig("gateway.request_body_memory_budget_bytes") && os.Getenv("GATEWAY_REQUEST_BODY_MEMORY_BUDGET_BYTES") == "" {
+diff --git a/backend/internal/handler/gateway_handler.go b/backend/internal/handler/gateway_handler.go
+index 566bcec..6aab36a 100644
+--- a/backend/internal/handler/gateway_handler.go
++++ b/backend/internal/handler/gateway_handler.go
+@@ -88,7 +88,7 @@ func NewGatewayHandler(
+ 	maxAccountSwitchesGemini := 3
+ 	if cfg != nil {
+ 		pingInterval = time.Duration(cfg.Concurrency.PingInterval) * time.Second
+-		if cfg.Gateway.MaxAccountSwitches > 0 {
++		if cfg.Gateway.MaxAccountSwitches > 0 || (cfg.Gateway.MaxAccountSwitches == 0 && cfg.Gateway.MaxAccountSwitchesExplicit) {
+ 			maxAccountSwitches = cfg.Gateway.MaxAccountSwitches
+ 		}
+ 		if cfg.Gateway.MaxAccountSwitchesGemini > 0 {
+diff --git a/backend/internal/handler/max_account_switches_zero_test.go b/backend/internal/handler/max_account_switches_zero_test.go
+new file mode 100644
+index 0000000..c53c624
+--- /dev/null
++++ b/backend/internal/handler/max_account_switches_zero_test.go
+@@ -0,0 +1,33 @@
++package handler
++
++import (
++	"testing"
++
++	"github.com/Wei-Shaw/sub2api/internal/config"
++	"github.com/stretchr/testify/require"
++)
++
++func TestMaxAccountSwitchesZeroExplicit(t *testing.T) {
++	t.Run("default struct zero keeps upstream fallback", func(t *testing.T) {
++		cfg := &config.Config{}
++		oai := NewOpenAIGatewayHandler(nil, nil, nil, nil, nil, nil, nil, nil, cfg)
++		require.Equal(t, 3, oai.maxAccountSwitches)
++
++		gw := NewGatewayHandler(nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, cfg, nil)
++		require.Equal(t, 10, gw.maxAccountSwitches)
++	})
++
++	t.Run("explicit zero disables cross-account failover", func(t *testing.T) {
++		cfg := &config.Config{
++			Gateway: config.GatewayConfig{
++				MaxAccountSwitches:         0,
++				MaxAccountSwitchesExplicit: true,
++			},
++		}
++		oai := NewOpenAIGatewayHandler(nil, nil, nil, nil, nil, nil, nil, nil, cfg)
++		require.Equal(t, 0, oai.maxAccountSwitches)
++
++		gw := NewGatewayHandler(nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, cfg, nil)
++		require.Equal(t, 0, gw.maxAccountSwitches)
++	})
++}
+diff --git a/backend/internal/handler/openai_gateway_handler.go b/backend/internal/handler/openai_gateway_handler.go
+index 6609716..b0f4a78 100644
+--- a/backend/internal/handler/openai_gateway_handler.go
++++ b/backend/internal/handler/openai_gateway_handler.go
+@@ -395,7 +395,7 @@ func NewOpenAIGatewayHandler(
+ 	maxAccountSwitches := 3
+ 	if cfg != nil {
+ 		pingInterval = time.Duration(cfg.Concurrency.PingInterval) * time.Second
+-		if cfg.Gateway.MaxAccountSwitches > 0 {
++		if cfg.Gateway.MaxAccountSwitches > 0 || (cfg.Gateway.MaxAccountSwitches == 0 && cfg.Gateway.MaxAccountSwitchesExplicit) {
+ 			maxAccountSwitches = cfg.Gateway.MaxAccountSwitches
+ 		}
+ 	}
