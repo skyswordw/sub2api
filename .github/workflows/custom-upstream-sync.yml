@@ -94,6 +94,7 @@ jobs:
         working-directory: upstream-src/backend
         run: |
           go test -v -run TestMaxAccountSwitchesZeroExplicit ./internal/handler/...
+          go test -v -run TestCustomDockerUpdateGuard ./internal/service/...
 
       - name: Set up Docker Buildx
         if: steps.meta.outputs.should_build == 'true'
@@ -121,6 +122,7 @@ jobs:
           build-args: |
             VERSION=${{ steps.meta.outputs.version }}-custom
             COMMIT=${{ steps.clone.outputs.commit }}
+            BUILD_TYPE=source
             GOPROXY=https://proxy.golang.org,direct
             GOSUMDB=sum.golang.org
           labels: |
@@ -144,6 +146,7 @@ jobs:
 
           ### Applied Patches
           - \`patches/0001-allow-max-account-switches-zero.patch\` (allow \`GATEWAY_MAX_ACCOUNT_SWITCHES=0\` to disable cross-account failover)
+          - \`patches/0002-custom-docker-update-guard.patch\` (point update checks to \`skyswordw/sub2api\`, set \`BUILD_TYPE=source\`, and disable in-app binary overwrite/rollback for Docker builds)
 
           ### Docker Image
           \`\`\`bash

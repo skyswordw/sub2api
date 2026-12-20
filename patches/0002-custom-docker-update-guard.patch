@@ -1,0 +1,117 @@
+diff --git a/Dockerfile b/Dockerfile
+index dbb709d..1c62aa9 100644
+--- a/Dockerfile
++++ b/Dockerfile
+@@ -56,6 +56,7 @@ FROM --platform=${BUILDPLATFORM} ${GOLANG_IMAGE} AS backend-builder
+ ARG VERSION=
+ ARG COMMIT=docker
+ ARG DATE
++ARG BUILD_TYPE=release
+ ARG GOPROXY
+ ARG GOSUMDB
+ # Populated by buildx from the --platform target (e.g. linux/amd64).
+@@ -92,7 +93,7 @@ RUN --mount=type=cache,id=sub2api-gomod,target=/go/pkg/mod \
+     DATE_VALUE="${DATE:-$(date -u +%Y-%m-%dT%H:%M:%SZ)}" && \
+     CGO_ENABLED=0 GOOS=${TARGETOS:-linux} GOARCH=${TARGETARCH} go build \
+     -tags embed \
+-    -ldflags="-s -w -X main.Version=${VERSION_VALUE} -X main.Commit=${COMMIT} -X main.Date=${DATE_VALUE} -X main.BuildType=release" \
++    -ldflags="-s -w -X main.Version=${VERSION_VALUE} -X main.Commit=${COMMIT} -X main.Date=${DATE_VALUE} -X main.BuildType=${BUILD_TYPE}" \
+     -trimpath \
+     -o /app/sub2api \
+     ./cmd/server
+diff --git a/backend/internal/service/custom_docker_update_guard_test.go b/backend/internal/service/custom_docker_update_guard_test.go
+new file mode 100644
+index 0000000..fbffcee
+--- /dev/null
++++ b/backend/internal/service/custom_docker_update_guard_test.go
+@@ -0,0 +1,25 @@
++package service
++
++import (
++	"context"
++	"errors"
++	"testing"
++)
++
++func TestCustomDockerUpdateGuard(t *testing.T) {
++	if githubRepo != "skyswordw/sub2api" {
++		t.Fatalf("expected githubRepo skyswordw/sub2api, got %q", githubRepo)
++	}
++
++	svc := NewUpdateService(nil, nil, "0.2.30-custom", "source")
++
++	if err := svc.PerformUpdate(context.Background()); !errors.Is(err, ErrInAppUpdateDisabled) {
++		t.Fatalf("PerformUpdate: expected ErrInAppUpdateDisabled, got %v", err)
++	}
++	if err := svc.Rollback(); !errors.Is(err, ErrInAppUpdateDisabled) {
++		t.Fatalf("Rollback: expected ErrInAppUpdateDisabled, got %v", err)
++	}
++	if err := svc.RollbackToVersion(context.Background(), "0.2.29-custom"); !errors.Is(err, ErrInAppUpdateDisabled) {
++		t.Fatalf("RollbackToVersion: expected ErrInAppUpdateDisabled, got %v", err)
++	}
++}
+diff --git a/backend/internal/service/update_service.go b/backend/internal/service/update_service.go
+index 18b6282..bb32dcb 100644
+--- a/backend/internal/service/update_service.go
++++ b/backend/internal/service/update_service.go
+@@ -25,12 +25,13 @@ import (
+ var (
+ 	ErrNoUpdateAvailable         = infraerrors.Conflict("ALREADY_UP_TO_DATE", "no update available; current version is latest")
+ 	ErrRollbackVersionNotAllowed = infraerrors.BadRequest("ROLLBACK_VERSION_NOT_ALLOWED", "version is not in the allowed rollback list")
++	ErrInAppUpdateDisabled       = infraerrors.BadRequest("IN_APP_UPDATE_DISABLED", "in-app binary update/rollback is disabled for custom Docker builds; use docker compose pull")
+ )
+ 
+ const (
+ 	updateCacheKey = "update_check_cache"
+ 	updateCacheTTL = 1200 // 20 minutes
+-	githubRepo     = "Wei-Shaw/sub2api"
++	githubRepo     = "skyswordw/sub2api"
+ 
+ 	// Security: allowed download domains for updates
+ 	allowedDownloadHost = "github.com"
+@@ -163,6 +164,9 @@ func (s *UpdateService) CheckUpdate(ctx context.Context, force bool) (*UpdateInf
+ // PerformUpdate downloads and applies the update
+ // Uses atomic file replacement pattern for safe in-place updates
+ func (s *UpdateService) PerformUpdate(ctx context.Context) error {
++	if s.buildType != "release" {
++		return ErrInAppUpdateDisabled
++	}
+ 	info, err := s.CheckUpdate(ctx, true)
+ 	if err != nil {
+ 		return err
+@@ -281,6 +285,9 @@ func (s *UpdateService) applyReleaseAssets(ctx context.Context, releaseAssets []
+ 
+ // Rollback restores the previous version
+ func (s *UpdateService) Rollback() error {
++	if s.buildType != "release" {
++		return ErrInAppUpdateDisabled
++	}
+ 	exePath, err := os.Executable()
+ 	if err != nil {
+ 		return fmt.Errorf("failed to get executable path: %w", err)
+@@ -327,6 +334,9 @@ func (s *UpdateService) ListRollbackVersions(ctx context.Context) ([]RollbackVer
+ // The target must be one of the versions returned by ListRollbackVersions;
+ // anything else (including the current version) is rejected.
+ func (s *UpdateService) RollbackToVersion(ctx context.Context, version string) error {
++	if s.buildType != "release" {
++		return ErrInAppUpdateDisabled
++	}
+ 	target := strings.TrimPrefix(strings.TrimSpace(version), "v")
+ 	if target == "" {
+ 		return ErrRollbackVersionNotAllowed
+diff --git a/frontend/src/components/common/VersionBadge.vue b/frontend/src/components/common/VersionBadge.vue
+index 7fd6294..7944b24 100644
+--- a/frontend/src/components/common/VersionBadge.vue
++++ b/frontend/src/components/common/VersionBadge.vue
+@@ -651,9 +651,9 @@ import {
+ import { useClipboard } from '@/composables/useClipboard'
+ import Icon from '@/components/icons/Icon.vue'
+ 
+-const GITHUB_REPO = 'Wei-Shaw/sub2api'
++const GITHUB_REPO = 'skyswordw/sub2api'
+ // Docker Hub image published by CI (tags carry no "v" prefix, e.g. weishaw/sub2api:0.1.146)
+-const DOCKER_IMAGE = 'weishaw/sub2api'
++const DOCKER_IMAGE = 'ghcr.io/skyswordw/sub2api'
+ 
+ const { t } = useI18n()
+ 
