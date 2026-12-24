@@ -51,10 +51,10 @@ index 0000000..fbffcee
 +	}
 +}
 diff --git a/backend/internal/service/update_service.go b/backend/internal/service/update_service.go
-index 18b6282..bb32dcb 100644
+index ac61d03..5eb4ebc 100644
 --- a/backend/internal/service/update_service.go
 +++ b/backend/internal/service/update_service.go
-@@ -25,12 +25,13 @@ import (
+@@ -27,12 +27,13 @@ import (
  var (
  	ErrNoUpdateAvailable         = infraerrors.Conflict("ALREADY_UP_TO_DATE", "no update available; current version is latest")
  	ErrRollbackVersionNotAllowed = infraerrors.BadRequest("ROLLBACK_VERSION_NOT_ALLOWED", "version is not in the allowed rollback list")
@@ -69,7 +69,7 @@ index 18b6282..bb32dcb 100644
  
  	// Security: allowed download domains for updates
  	allowedDownloadHost = "github.com"
-@@ -163,6 +164,9 @@ func (s *UpdateService) CheckUpdate(ctx context.Context, force bool) (*UpdateInf
+@@ -169,6 +170,9 @@ func (s *UpdateService) CheckUpdate(ctx context.Context, force bool) (*UpdateInf
  // PerformUpdate downloads and applies the update
  // Uses atomic file replacement pattern for safe in-place updates
  func (s *UpdateService) PerformUpdate(ctx context.Context) error {
@@ -79,17 +79,17 @@ index 18b6282..bb32dcb 100644
  	info, err := s.CheckUpdate(ctx, true)
  	if err != nil {
  		return err
-@@ -281,6 +285,9 @@ func (s *UpdateService) applyReleaseAssets(ctx context.Context, releaseAssets []
+@@ -296,6 +300,9 @@ func (s *UpdateService) applyReleaseAssets(ctx context.Context, releaseAssets []
  
  // Rollback restores the previous version
  func (s *UpdateService) Rollback() error {
 +	if s.buildType != "release" {
 +		return ErrInAppUpdateDisabled
 +	}
- 	exePath, err := os.Executable()
+ 	exePath, err := s.resolveExecutablePath()
  	if err != nil {
  		return fmt.Errorf("failed to get executable path: %w", err)
-@@ -327,6 +334,9 @@ func (s *UpdateService) ListRollbackVersions(ctx context.Context) ([]RollbackVer
+@@ -372,6 +379,9 @@ func (s *UpdateService) ListRollbackVersions(ctx context.Context) ([]RollbackVer
  // The target must be one of the versions returned by ListRollbackVersions;
  // anything else (including the current version) is rejected.
  func (s *UpdateService) RollbackToVersion(ctx context.Context, version string) error {
@@ -100,10 +100,10 @@ index 18b6282..bb32dcb 100644
  	if target == "" {
  		return ErrRollbackVersionNotAllowed
 diff --git a/frontend/src/components/common/VersionBadge.vue b/frontend/src/components/common/VersionBadge.vue
-index 7fd6294..7944b24 100644
+index 3437ea9..622c212 100644
 --- a/frontend/src/components/common/VersionBadge.vue
 +++ b/frontend/src/components/common/VersionBadge.vue
-@@ -651,9 +651,9 @@ import {
+@@ -652,9 +652,9 @@ import {
  import { useClipboard } from '@/composables/useClipboard'
  import Icon from '@/components/icons/Icon.vue'
  
