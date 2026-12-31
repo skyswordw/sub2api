@@ -1,10 +1,10 @@
 diff --git a/backend/internal/config/config.go b/backend/internal/config/config.go
-index ea618a5..2dceb02 100644
+index d2c8f53..83f8599 100644
 --- a/backend/internal/config/config.go
 +++ b/backend/internal/config/config.go
-@@ -1205,8 +1205,9 @@ type GatewayConfig struct {
- 	// 是否允许对部分 400 错误触发 failover（默认关闭以避免改变语义）
- 	FailoverOn400 bool `mapstructure:"failover_on_400"`
+@@ -1230,8 +1230,9 @@ type GatewayConfig struct {
+ 	// Explicitly trusted HTTPS gateways where request_filtered means channel availability.
+ 	OpenAIRequestFilteredHosts []string `mapstructure:"openai_request_filtered_hosts"`
  
 -	// 账户切换最大次数（遇到上游错误时切换到其他账户的次数上限）
 -	MaxAccountSwitches int `mapstructure:"max_account_switches"`
@@ -14,7 +14,7 @@ index ea618a5..2dceb02 100644
  	// Gemini 账户切换最大次数（Gemini 平台单独配置，因 API 限制更严格）
  	MaxAccountSwitchesGemini int `mapstructure:"max_account_switches_gemini"`
  	// Gemini 同账号重试次数（429/5xx 等可重试错误在换号前对同一账号的重发次数，不含首次请求）
-@@ -1995,6 +1996,7 @@ func load(allowMissingJWTSecret bool) (*Config, error) {
+@@ -2026,6 +2027,7 @@ func load(allowMissingJWTSecret bool) (*Config, error) {
  		cfg.Security.ForwardedClientIPHeaders = normalizeStringSlice(strings.Split(forwardedClientIPHeadersEnv, ","))
  	}
  	cfg.Server.TrustedProxiesConfigured = trustedProxiesConfigured
@@ -23,7 +23,7 @@ index ea618a5..2dceb02 100644
  	// viper, so it must not pin the static default either (e.g. Compose ${VAR:-}).
  	if !viper.InConfig("gateway.request_body_memory_budget_bytes") && os.Getenv("GATEWAY_REQUEST_BODY_MEMORY_BUDGET_BYTES") == "" {
 diff --git a/backend/internal/handler/gateway_handler.go b/backend/internal/handler/gateway_handler.go
-index 566bcec..6aab36a 100644
+index bbd1c7b..7ec135f 100644
 --- a/backend/internal/handler/gateway_handler.go
 +++ b/backend/internal/handler/gateway_handler.go
 @@ -88,7 +88,7 @@ func NewGatewayHandler(
@@ -75,12 +75,12 @@ index 0000000..c53c624
 +	})
 +}
 diff --git a/backend/internal/handler/openai_gateway_handler.go b/backend/internal/handler/openai_gateway_handler.go
-index 6609716..b0f4a78 100644
+index fd92bd2..ffaa275 100644
 --- a/backend/internal/handler/openai_gateway_handler.go
 +++ b/backend/internal/handler/openai_gateway_handler.go
-@@ -395,7 +395,7 @@ func NewOpenAIGatewayHandler(
- 	maxAccountSwitches := 3
+@@ -407,7 +407,7 @@ func NewOpenAIGatewayHandler(
  	if cfg != nil {
+ 		searchLimiter = newAlphaSearchLimiter(cfg.Gateway.AlphaSearch)
  		pingInterval = time.Duration(cfg.Concurrency.PingInterval) * time.Second
 -		if cfg.Gateway.MaxAccountSwitches > 0 {
 +		if cfg.Gateway.MaxAccountSwitches > 0 || (cfg.Gateway.MaxAccountSwitches == 0 && cfg.Gateway.MaxAccountSwitchesExplicit) {
